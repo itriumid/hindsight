@@ -139,3 +139,216 @@ jobs:
             } else {
               core.info(`Checked the title, description and ${commits.length} commit(s): no attribution found.`);
             }
+
+      - name: Check the description and commits are written for a reader who wasn't there
+        # Runs even when the attribution step fails, so one push reports both.
+        if: ${{ !cancelled() }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            // Enforces "Write for a reader who wasn't there" and the three headings from the
+            // handbook's conventions/rules/pull-requests.md. The patterns are narrow: each is a reply to
+            // the requester or an account of the session, so a description that passes can still break
+            // the rule. See conventions/background/git-workflow.md.
+            function reviewDescription(body, { isDescription }) {
+              const findings = [];
+              const raw = (body || '').replace(/\r\n/g, '\n');
+              const text = raw.replace(/<!--[\s\S]*?-->/g, '');
+
+              // A fence opens with three or more backticks or tildes; a backtick fence's info string can't
+              // contain a backtick, so ```a``` on one line is inline code. It closes on a line of its own
+              // character, at least as long, with only whitespace after it. A code span opens on a whole run
+              // of backticks and closes on a run of the same length, so ``a `b` `` is one span and ``a` is
+              // none. A span can wrap onto the next line, as in a commit body wrapped at 72 columns, but not
+              // past a blank line.
+              const openingFence = (line) => line.match(/^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/)?.[1] ?? null;
+              const closesFence = (line, fence) => {
+                const closing = line.match(/^ {0,3}(`+|~+)\s*$/);
+                return Boolean(closing) && closing[1][0] === fence[0] && closing[1].length >= fence.length;
+              };
+              const codeSpan = /(?<!`)(`+)(?!`)(?:[^\n]|\n(?![ \t]*\n))*?(?<!`)\1(?!`)/g;
+
+              // A heading inside a fence is an example, not a section. The lines between the fences count as
+              // content of the section around them, so a command-only How to verify isn't empty; the fence lines
+              // themselves don't.
+              // A quoted paragraph runs until a blank line or a line that starts a new block: a bullet, a
+              // numbered list starting at 1, a heading or a rule. Other lines without a `>` continue it.
+              const proseLines = [];
+              const sections = {};
+              let current = null;
+              let fence = null;
+              let quoted = false;
+              // A line left out of the prose leaves a blank line in its place, so a code span can't
+              // reach across a fence or a quote.
+              const skip = () => proseLines.push({ line: '', section: current });
+              const rule = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+              const listItem = /^\s*([-*+]|\d+[.)])\s/;
+              const atxHeading = /^ {0,3}#{1,6}(\s|$)/;
+              const countAsContent = (line) => {
+                if (current && !/^---\s*$/.test(line) && !/^\s*- \[[ x]\].*(Merging with|label applied)/i.test(line)) {
+                  sections[current] += line.trim();
+                }
+              };
+              for (const line of text.split('\n')) {
+                if (fence) {
+                  if (closesFence(line, fence)) fence = null;
+                  else countAsContent(line);
+                  skip();
+                  continue;
+                }
+                const opening = openingFence(line);
+                if (opening) {
+                  fence = opening;
+                  quoted = false;
+                  skip();
+                  continue;
+                }
+                const heading = line.match(/^##\s+(.+?)\s*$/);
+                if (heading) {
+                  current = heading[1];
+                  sections[current] = '';
+                  quoted = false;
+                  skip();
+                  proseLines.push({ line, section: current });
+                  skip();
+                  continue;
+                }
+                countAsContent(line);
+                const quote = line.match(/^\s*>\s?(.*)$/);
+                if (quote) {
+                  // Only a quoted paragraph runs on into lines without a `>`; a quoted heading, rule or
+                  // fence doesn't.
+                  quoted =
+                    Boolean(quote[1].trim()) && !rule.test(quote[1]) && !/^(#{1,6}\s|`{3,}(?=[^`]*$)|~{3,})/.test(quote[1]);
+                  skip();
+                  continue;
+                }
+                if (!line.trim() || rule.test(line) || /^\s*([-*+]\s|1[.)]\s|#{1,6}\s)/.test(line)) quoted = false;
+                if (quoted) {
+                  skip();
+                } else {
+                  // A code span can't run into a list item from the line above, or into or out of a heading
+                  // or rule, which are one line long.
+                  const oneLineBlock = atxHeading.test(line) || rule.test(line);
+                  if (oneLineBlock || listItem.test(line)) skip();
+                  proseLines.push({ line, section: current });
+                  if (oneLineBlock) skip();
+                }
+              }
+
+              // Words inside code, quotes and comments are someone else's: interface copy, commands, the
+              // template's own instructions.
+              const strip = (lines) =>
+                lines
+                  .map(({ line }) => line)
+                  .join('\n')
+                  .replace(codeSpan, '')
+                  .replace(/"[^"\n]*"|“[^”\n]*”/g, '')
+                  .replace(/(^|[^*\w])\*(?!\*)[^*\n]+\*(?!\*)/g, '$1');
+              const prose = strip(proseLines);
+              const outsideVerify = isDescription
+                ? strip(proseLines.filter(({ section }) => section !== 'How to verify'))
+                : prose;
+
+              // Review tools can append their own summary to the description, which would land in the merge
+              // commit as the tool's text. Its marker is an HTML comment, so it is looked for in the raw text
+              // outside fences and code spans; its heading is looked for among the sections. Either way an
+              // example in code doesn't count.
+              if (isDescription) {
+                const rawOutsideFences = [];
+                let rawFence = null;
+                for (const line of raw.split('\n')) {
+                  if (rawFence) {
+                    if (closesFence(line, rawFence)) rawFence = null;
+                    continue;
+                  }
+                  rawFence = openingFence(line);
+                  rawOutsideFences.push(rawFence ? '' : line);
+                }
+                const marker = rawOutsideFences
+                  .join('\n')
+                  .replace(codeSpan, '')
+                  .match(/<!--\s*This is an auto-generated comment\b/);
+                const heading = Object.keys(sections).find((name) => /^Summary by [A-Z]\w*$/.test(name));
+                if (marker) findings.push('has a summary a review tool added: "This is an auto-generated comment"');
+                else if (heading) findings.push(`has a summary a review tool added: "## ${heading}"`);
+              }
+
+              if (isDescription) {
+                for (const heading of ['Why', 'What changed', 'How to verify']) {
+                  if (!(heading in sections)) findings.push(`no "## ${heading}" heading`);
+                  else if (!sections[heading]) findings.push(`"## ${heading}" is empty`);
+                }
+              }
+
+              // Narrow on purpose: each pattern is a reply to the requester or an account of the session,
+              // never a description of what a user sees.
+              const phrases = [
+                { pattern: /\b(you|we)\s+(asked|chose|picked|wanted|preferred|approved|agreed|decided|requested|rejected)\b/i, reason: 'reports a decision as "you" or "we"' },
+                { pattern: /\byour\s+(call|choice|decisions?|requests?|asks?|feedback|picks?)\b/i, reason: 'addresses the requester' },
+                { pattern: /\bI(?:'ve)?\s+(took|ran|checked|chose|tried|kept|went|picked|decided|added|left|broke|put|corrected|confirmed|tested|verified|fixed|dropped|removed|changed|wrote|found|noticed|didn't|did not|deliberately)\b/, reason: 'narrates as "I"' },
+                { pattern: /\bI'(ll|m|d)\b/, reason: 'narrates as "I"' },
+                { pattern: /\bas (discussed|agreed|requested)\b/i, reason: 'refers to a conversation' },
+                { pattern: /\bworth knowing\b/i, reason: 'has a "worth knowing" note' },
+                { pattern: /\b(highest|best|lowest) so far\b/i, reason: 'reports a score from the run' },
+                { pattern: /\bscored\s+(it\s+|the \w+\s+)?\d+\s*(\/|of|out of)\s*\d+/i, reason: 'reports a score from the run' },
+                { pattern: /\(\d{1,2}\/(20|24|28|40)\)/, reason: 'reports a score from the run' },
+                { pattern: /\bwe\s+(want|need|needed|took|ran|checked|tried|kept|went|mapped|found|noticed|didn't|did not)\b/i, reason: 'narrates as "we"' },
+                { pattern: /\b(today's|yesterday's|this morning's|afternoon|evening|morning|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) (critique|review)\b/i, reason: 'narrates the session' },
+                { pattern: /\b(this|last|next|previous|another) round\b|\b(design|playtest) round\b/i, reason: 'narrates the session' },
+                { pattern: /^\s*(?:[-*]\s+)?(?:\*\*)?(To do|Still to do|Still needed|Still to come|Not yet|Next steps?|Follow-ups?)\b[^\n]*:/m, reason: 'lists unfinished work' },
+              ];
+              for (const { pattern, reason } of phrases) {
+                const match = prose.match(pattern);
+                if (match) findings.push(`${reason}: "${match[0]}"`);
+              }
+              const openTask = prose
+                .split('\n')
+                .find((line) => /^\s*([-*+]|\d+[.)])\s+\[ \]/.test(line) && !/Merging with|label applied/.test(line));
+              if (openTask) findings.push(`has an unfinished task: "${openTask.trim()}"`);
+              if (isDescription && /\bstacked on #\d+|\bmerge (that|#\d+|it) first\b/i.test(outsideVerify)) {
+                findings.push('has a merge-order note outside How to verify');
+              }
+              if (isDescription && /\bbefore merging\b/i.test(outsideVerify)) {
+                findings.push('has a "before merging" note outside How to verify');
+              }
+              return findings;
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: context.payload.pull_request.number,
+            });
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              ...context.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+
+            // Dependabot and GitHub's revert button write their own text.
+            const generated = pr.user.login === 'dependabot[bot]' || /^revert-\d+-/.test(pr.head.ref);
+            const findings = [];
+            if (!generated) {
+              for (const finding of reviewDescription(pr.body, { isDescription: true })) {
+                findings.push(`Pull request description: ${finding}`);
+              }
+            }
+            for (const commit of commits) {
+              if (commit.author?.login === 'dependabot[bot]') continue;
+              for (const finding of reviewDescription(commit.commit.message, { isDescription: false })) {
+                findings.push(`Commit ${commit.sha.slice(0, 7)}: ${finding}`);
+              }
+            }
+
+            if (findings.length) {
+              core.setFailed(
+                [
+                  'The description or a commit message breaks the description rules:',
+                  ...findings.map((finding) => `  - ${finding}`),
+                  'Edit the description (the check re-runs on edit) or reword the commit, then push.',
+                  'Rules: https://github.com/itriumid/agent-handbook/blob/main/conventions/rules/pull-requests.md#write-for-a-reader-who-wasnt-there',
+                ].join('\n'),
+              );
+            } else {
+              core.info(`Checked the description and ${commits.length} commit(s): written for a reader who wasn't there.`);
+            }
