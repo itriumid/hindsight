@@ -152,7 +152,9 @@ jobs:
             // the rule. See conventions/background/git-workflow.md.
             function reviewDescription(body, { isDescription }) {
               const findings = [];
-              const text = (body || '').replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?-->/g, '');
+              const raw = (body || '').replace(/\r\n/g, '\n');
+              const text = raw.replace(/<!--[\s\S]*?-->/g, '');
+
 
               // Fenced blocks open with three or more backticks or tildes and close only on a line of the
               // same character, at least as long, with only whitespace after it. A heading inside one is an example,
@@ -240,6 +242,16 @@ jobs:
               const outsideVerify = isDescription
                 ? strip(proseLines.filter(({ section }) => section !== 'How to verify'))
                 : prose;
+
+              // Review tools can append their own summary to the description, which would land in the merge
+              // commit as the tool's text. Its marker is an HTML comment, so it is looked for in the raw text;
+              // its heading is looked for among the sections, so an example inside a fence doesn't count.
+              if (isDescription) {
+                const marker = raw.match(/<!--\s*This is an auto-generated comment\b/);
+                const heading = Object.keys(sections).find((name) => /^Summary by [A-Z]\w*$/.test(name));
+                if (marker) findings.push('has a summary a review tool added: "This is an auto-generated comment"');
+                else if (heading) findings.push(`has a summary a review tool added: "## ${heading}"`);
+              }
 
               if (isDescription) {
                 for (const heading of ['Why', 'What changed', 'How to verify']) {
