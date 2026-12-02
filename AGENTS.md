@@ -9,6 +9,12 @@ If `.handbook/` is missing, empty, or unreadable: **stop and say so.** Tell the 
 `agent-handbook/scripts/link.sh` against this repository. Do not guess at conventions in the
 meantime — a broken link reads as "no conventions", silently.
 
+**Reviewing from a server checkout, there is no link to make.** `.handbook/` is kept out of git,
+so a review tool's checkout never has it. Read the `agent-handbook` repository instead, on its
+default branch, where `.handbook/<path>` is `<path>`. Its absence there is expected: no reason to
+stop, hold back a finding or leave a thread open. With no clone to date, give the commit of
+`agent-handbook` a cited rule was read at instead.
+
 **Resolving doesn't mean current.** `.handbook/` points at a local clone, and nothing refreshes
 it. The first time a task leans on it, check how old that clone is
 (`git -C .handbook log -1 --format=%cd`) and give the date with whatever rule you cite. Whether
