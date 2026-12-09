@@ -19,7 +19,7 @@
     "bump-version": "node scripts/bump-version.mjs"
   },
   "dependencies": {
-    "@itrium/palettes": "0.3.0",
+    "@itrium/palettes": "0.4.0",
     "@tauri-apps/api": "^2.12.5"
   },
   "devDependencies": {
